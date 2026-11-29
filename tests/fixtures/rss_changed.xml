@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Public Records Feed</title>
+    <item>
+      <title>Amber archive notice revised</title>
+      <link>https://records.example.test/item/one</link>
+      <guid>item-one</guid>
+      <pubDate>Sat, 28 Nov 2026 10:00:00 GMT</pubDate>
+      <description><![CDATA[An updated public record notice.]]></description>
+    </item>
+  </channel>
+</rss>
