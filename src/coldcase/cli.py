@@ -10,6 +10,7 @@ from pathlib import Path
 
 from coldcase.analysis import ALGORITHM_VERSION, suggest_links
 from coldcase.export import read_case_dossier, write_dossier
+from coldcase.maintenance import audit_database, backup_database
 from coldcase.monitor import FeedMonitor
 from coldcase.store import Store
 
@@ -26,6 +27,20 @@ def parser() -> argparse.ArgumentParser:
 
     initialize = commands.add_parser("init", help="initialize the local Cold Case database")
     database_arg(initialize)
+
+    backup = commands.add_parser(
+        "backup", help="create and verify a consistent SQLite backup"
+    )
+    database_arg(backup)
+    backup.add_argument("--output", required=True)
+    backup.add_argument(
+        "--force", action="store_true", help="replace an existing backup file"
+    )
+
+    audit = commands.add_parser(
+        "audit", help="read-only integrity and provenance audit"
+    )
+    database_arg(audit)
 
     case = commands.add_parser("add-case", help="create a case record")
     database_arg(case)
@@ -132,6 +147,14 @@ def main(argv: list[str] | None = None) -> None:
         if args.command == "init":
             store.initialize()
             result = {"database": str(store.path), "initialized": True}
+        elif args.command == "backup":
+            result = backup_database(store.path, args.output, args.force)
+        elif args.command == "audit":
+            result = audit_database(store.path)
+            print(json.dumps(result, indent=2, ensure_ascii=False, sort_keys=True))
+            if result["status"] != "pass":
+                raise SystemExit(1)
+            return
         elif args.command == "add-case":
             result = {"case_id": store.add_case(
                 args.title, args.description, args.jurisdiction, args.event_date

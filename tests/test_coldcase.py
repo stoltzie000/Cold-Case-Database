@@ -9,6 +9,7 @@ from unittest.mock import patch
 from coldcase import analysis, monitor
 from coldcase.cli import main
 from coldcase.export import read_case_dossier
+from coldcase.maintenance import audit_database, backup_database
 from coldcase.monitor import FeedMonitor, parse_feed
 from coldcase.store import Store
 
@@ -291,6 +292,130 @@ class StoreTests(unittest.TestCase):
             ])
         after = self.store.path.read_bytes()
         self.assertEqual(after, before)
+
+    def test_backup_creates_verified_reopenable_snapshot(self):
+        case_id = self.store.add_case("Backup case")
+        output = Path(self.temp.name) / "backup.sqlite3"
+        with patch("sys.stdout", io.StringIO()) as stdout:
+            main([
+                "backup", "--db", str(self.store.path), "--output", str(output),
+            ])
+
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report["integrity_check"], ["ok"])
+        self.assertEqual(report["foreign_key_violations"], 0)
+        backup = sqlite3.connect(output)
+        try:
+            self.assertEqual(
+                backup.execute("PRAGMA integrity_check").fetchone()[0], "ok"
+            )
+            self.assertEqual(
+                backup.execute("SELECT id FROM cases").fetchone()[0], case_id
+            )
+        finally:
+            backup.close()
+
+    def test_backup_refuses_overwrite_without_force_and_replaces_with_force(self):
+        self.store.add_case("Backup case")
+        output = Path(self.temp.name) / "backup.sqlite3"
+        backup_database(self.store.path, output)
+        before = output.read_bytes()
+
+        with self.assertRaisesRegex(FileExistsError, "pass --force"):
+            backup_database(self.store.path, output)
+        self.assertEqual(output.read_bytes(), before)
+
+        backup_database(self.store.path, output, force=True)
+        verified = sqlite3.connect(output)
+        try:
+            self.assertEqual(
+                verified.execute("PRAGMA integrity_check").fetchone()[0], "ok"
+            )
+        finally:
+            verified.close()
+
+    def test_backup_rejects_source_as_destination(self):
+        with self.assertRaisesRegex(ValueError, "differ from the source"):
+            backup_database(self.store.path, self.store.path)
+
+    def test_backup_rejects_invalid_database_and_cleans_temporary_file(self):
+        database = sqlite3.connect(self.store.path)
+        try:
+            database.execute("PRAGMA foreign_keys=OFF")
+            database.execute(
+                """INSERT INTO claims
+                   (id,case_id,statement,claim_type,status,created_at)
+                   VALUES ('orphan','missing-case','Orphan claim','lead',
+                           'unreviewed','2026-01-01T00:00:00+00:00')"""
+            )
+            database.commit()
+        finally:
+            database.close()
+        output = Path(self.temp.name) / "invalid-backup.sqlite3"
+
+        with self.assertRaisesRegex(ValueError, "foreign-key check failed"):
+            backup_database(self.store.path, output)
+        self.assertFalse(output.exists())
+        self.assertEqual(
+            sorted(path.name for path in Path(self.temp.name).iterdir()),
+            ["cold.sqlite3"],
+        )
+
+    def test_audit_passes_without_modifying_database(self):
+        self.store.add_case("Audit case")
+        before = self.store.path.read_bytes()
+        report = audit_database(self.store.path)
+        after = self.store.path.read_bytes()
+
+        self.assertEqual(report["status"], "pass")
+        self.assertTrue(all(
+            check["status"] == "pass" for check in report["checks"].values()
+        ))
+        self.assertEqual(before, after)
+
+    def test_audit_cli_reports_corrupted_stored_data_and_fails(self):
+        source_id = self.store.add_source(
+            "Shared archive", "https://records.example.test/archive"
+        )
+        first = self.make_reviewed_claim(
+            "Case A", "Witness reports a vehicle near the riverside market",
+            source_id,
+        )
+        second = self.make_reviewed_claim(
+            "Case B", "Witness reports a vehicle near the riverside station",
+            source_id,
+        )
+        candidate = self.store.save_candidate_links(
+            analysis.suggest_links(self.store.inference_corpus()),
+            analysis.ALGORITHM_VERSION,
+        )[0]
+        database = sqlite3.connect(self.store.path)
+        try:
+            database.execute(
+                "UPDATE cases SET event_date='not-a-date' WHERE id=("
+                "SELECT case_id FROM claims WHERE id=?)",
+                (first,),
+            )
+            database.execute(
+                "UPDATE candidate_links SET basis_sha256=? WHERE id=?",
+                ("0" * 64, candidate["id"]),
+            )
+            database.commit()
+        finally:
+            database.close()
+
+        stdout = io.StringIO()
+        with patch("sys.stdout", stdout), self.assertRaises(SystemExit) as result:
+            main(["audit", "--db", str(self.store.path)])
+
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(result.exception.code, 1)
+        self.assertEqual(report["status"], "fail")
+        self.assertEqual(report["checks"]["stored_dates"]["status"], "fail")
+        self.assertEqual(
+            report["checks"]["candidate_basis_hashes"]["status"], "fail"
+        )
+        self.assertNotEqual(first, second)
 
 
 class FeedTests(unittest.TestCase):

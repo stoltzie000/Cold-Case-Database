@@ -30,6 +30,23 @@ coldcase show-case --case-id CASE_ID
 coldcase export-case --case-id CASE_ID --output case-dossier.json
 ```
 
+Create a consistent SQLite backup and run a read-only integrity/provenance
+audit:
+
+```console
+coldcase backup --output cold-case-backup.sqlite3
+coldcase backup --output cold-case-backup.sqlite3 --force
+coldcase audit
+```
+
+Backups use SQLite's backup API and are verified with `integrity_check` and
+`foreign_key_check` before atomically replacing or creating the destination.
+An existing destination is not overwritten without `--force`, and the active
+database cannot be its own backup destination. `audit` does not modify the
+database; it reports SQLite integrity, foreign keys, Cold Case/schema metadata,
+stored dates, and candidate-basis hash results as deterministic JSON. It exits
+with a nonzero status if any check fails.
+
 Claims start unreviewed. A review requires at least one linked source and is
 saved to an append-only review history. Source links distinguish `supports`,
 `contradicts`, and `contextualizes`.
