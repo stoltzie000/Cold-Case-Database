@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
 from coldcase.analysis import ALGORITHM_VERSION, suggest_links
+from coldcase.export import read_case_dossier, write_dossier
 from coldcase.monitor import FeedMonitor
 from coldcase.store import Store
 
@@ -60,6 +62,16 @@ def parser() -> argparse.ArgumentParser:
     show = commands.add_parser("show-case", help="show a case and its provenance")
     database_arg(show)
     show.add_argument("--case-id", required=True)
+
+    export = commands.add_parser(
+        "export-case", help="write a deterministic, read-only JSON case dossier"
+    )
+    database_arg(export)
+    export.add_argument("--case-id", required=True)
+    export.add_argument("--output", required=True)
+    export.add_argument(
+        "--force", action="store_true", help="replace an existing output file"
+    )
 
     review_claim = commands.add_parser("review-claim", help="review a source-linked claim")
     database_arg(review_claim)
@@ -139,6 +151,13 @@ def main(argv: list[str] | None = None) -> None:
             result = {"linked": True, "claim_id": args.claim_id, "source_id": args.source_id}
         elif args.command == "show-case":
             result = store.show_case(args.case_id)
+        elif args.command == "export-case":
+            output_path = Path(args.output)
+            if output_path.resolve() == store.path.resolve():
+                raise ValueError("output path must be different from the database path")
+            dossier = read_case_dossier(store.path, args.case_id)
+            write_dossier(output_path, dossier, args.force)
+            result = {"exported": args.case_id, "output": str(output_path)}
         elif args.command == "review-claim":
             store.review_claim(args.claim_id, args.status, args.rationale)
             result = {"reviewed": args.claim_id, "status": args.status}
@@ -173,6 +192,6 @@ def main(argv: list[str] | None = None) -> None:
             store.review_feed_entry(args.hit_id, args.status, args.rationale)
             result = {"reviewed": args.hit_id, "status": args.status}
         print(json.dumps(result, indent=2, ensure_ascii=False))
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, sqlite3.Error) as error:
         print(json.dumps({"error": str(error)}), file=sys.stderr)
         raise SystemExit(2) from error

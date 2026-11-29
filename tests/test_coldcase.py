@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from coldcase import analysis, monitor
 from coldcase.cli import main
+from coldcase.export import read_case_dossier
 from coldcase.monitor import FeedMonitor, parse_feed
 from coldcase.store import Store
 
@@ -148,6 +149,148 @@ class StoreTests(unittest.TestCase):
                 "--rationale", "Retained for further source review",
             ])
         self.assertEqual(json.loads(output.getvalue())["status"], "accepted")
+
+    def test_export_contains_case_provenance_counterpart_and_reviews(self):
+        source_id = self.store.add_source(
+            "Shared archive",
+            "https://records.example.test/archive",
+            publisher="Records Office",
+            publication_date="2001-02-03",
+            event_date="1998-04-12",
+            access_date="2026-11-29",
+        )
+        case_id = self.store.add_case(
+            "Case A", "Case description", "County, State", "1998-04-12"
+        )
+        claim_id = self.store.add_claim(
+            case_id, "A sourced event in Case A", "reported_fact"
+        )
+        self.store.link_source(claim_id, source_id, "supports", "Relevant passage")
+        self.store.review_claim(claim_id, "accepted", "Checked the cited passage")
+
+        other_case_id = self.store.add_case("Case B", jurisdiction="Another County")
+        other_claim_id = self.store.add_claim(
+            other_case_id, "A related event described in Case B", "lead"
+        )
+        self.store.link_source(other_claim_id, source_id, "contextualizes", "Context")
+        self.store.review_claim(other_claim_id, "contested", "Needs more corroboration")
+        suggestion = analysis.suggest_links(self.store.inference_corpus())[0]
+        candidate = self.store.save_candidate_links(
+            [suggestion], analysis.ALGORITHM_VERSION
+        )[0]
+        self.store.review_candidate_link(
+            candidate["id"], "rejected", "Shared archive does not link the events"
+        )
+
+        dossier = read_case_dossier(self.store.path, case_id)
+        self.assertEqual(dossier["format"], "cold-case-dossier")
+        self.assertEqual(dossier["format_version"], 1)
+        self.assertEqual(dossier["case"]["title"], "Case A")
+        self.assertEqual(dossier["case"]["jurisdiction"], "County, State")
+        self.assertEqual(dossier["claims"][0]["claim_id"], claim_id)
+        source = dossier["claims"][0]["sources"][0]
+        self.assertEqual(source["publication_date"], "2001-02-03")
+        self.assertEqual(source["event_date"], "1998-04-12")
+        self.assertEqual(source["access_date"], "2026-11-29")
+        self.assertEqual(source["relation"], "supports")
+        self.assertEqual(source["passage"], "Relevant passage")
+        self.assertEqual(len(dossier["candidate_links"]), 1)
+        exported_candidate = dossier["candidate_links"][0]
+        self.assertEqual(exported_candidate["id"], candidate["id"])
+        self.assertEqual(exported_candidate["algorithm_version"], "lexical-overlap-v1")
+        self.assertEqual(exported_candidate["status"], "rejected")
+        self.assertEqual(
+            exported_candidate["reviewer_rationale"],
+            "Shared archive does not link the events",
+        )
+        self.assertEqual(
+            exported_candidate["evidence_basis"]["shared_sources"][0]["source_id"],
+            source_id,
+        )
+        counterpart = next(
+            claim for claim in (
+                exported_candidate["claim_a"], exported_candidate["claim_b"]
+            )
+            if claim["claim_id"] == other_claim_id
+        )
+        self.assertEqual(counterpart["case_title"], "Case B")
+        self.assertEqual(counterpart["status"], "contested")
+        actions = {event["action"] for event in dossier["review_history"]}
+        self.assertIn("accepted", actions)
+        self.assertIn("rejected", actions)
+
+    def test_export_order_and_serialization_are_deterministic(self):
+        source_ids = [
+            self.store.add_source(
+                title, f"https://records.example.test/{index}"
+            )
+            for index, title in enumerate(("Source B", "Source A"))
+        ]
+        case_id = self.store.add_case("Ordered case")
+        claim_ids = []
+        for index, source_id in enumerate(source_ids):
+            claim_id = self.store.add_claim(
+                case_id, f"Claim {index}", "reported_fact"
+            )
+            self.store.link_source(claim_id, source_id, "supports")
+            self.store.review_claim(claim_id, "accepted", "Reviewed")
+            claim_ids.append(claim_id)
+
+        first = read_case_dossier(self.store.path, case_id)
+        second = read_case_dossier(self.store.path, case_id)
+        first_json = json.dumps(first, ensure_ascii=False, sort_keys=True, indent=2)
+        second_json = json.dumps(second, ensure_ascii=False, sort_keys=True, indent=2)
+        self.assertEqual(first_json, second_json)
+        self.assertEqual(
+            [claim["claim_id"] for claim in first["claims"]], sorted(claim_ids)
+        )
+        self.assertEqual(
+            [source["source_id"] for source in first["claims"][0]["sources"]],
+            sorted(source["source_id"] for source in first["claims"][0]["sources"]),
+        )
+
+    def test_export_missing_case_id_fails(self):
+        with self.assertRaisesRegex(ValueError, "case_id does not exist"):
+            read_case_dossier(self.store.path, "missing-case")
+
+    def test_export_refuses_overwrite_unless_force_is_given(self):
+        case_id = self.store.add_case("Export case")
+        output = Path(self.temp.name) / "dossier.json"
+        output.write_text("keep this file", encoding="utf-8")
+
+        error = io.StringIO()
+        with patch("sys.stderr", error), self.assertRaises(SystemExit) as result:
+            main([
+                "export-case", "--db", str(self.store.path), "--case-id", case_id,
+                "--output", str(output),
+            ])
+        self.assertEqual(result.exception.code, 2)
+        self.assertIn("pass --force", error.getvalue())
+        self.assertEqual(output.read_text(encoding="utf-8"), "keep this file")
+
+        with patch("sys.stdout", io.StringIO()):
+            main([
+                "export-case", "--db", str(self.store.path), "--case-id", case_id,
+                "--output", str(output), "--force",
+            ])
+        self.assertEqual(json.loads(output.read_text(encoding="utf-8"))["case"]["title"],
+                         "Export case")
+        self.assertEqual(
+            sorted(path.name for path in Path(self.temp.name).iterdir()),
+            ["cold.sqlite3", "dossier.json"],
+        )
+
+    def test_export_does_not_mutate_database(self):
+        case_id = self.store.add_case("Read-only export")
+        before = self.store.path.read_bytes()
+        with patch("sys.stdout", io.StringIO()):
+            main([
+                "export-case", "--db", str(self.store.path),
+                "--case-id", case_id,
+                "--output", str(Path(self.temp.name) / "read-only.json"),
+            ])
+        after = self.store.path.read_bytes()
+        self.assertEqual(after, before)
 
 
 class FeedTests(unittest.TestCase):

@@ -27,6 +27,7 @@ coldcase add-claim --case-id CASE_ID --statement "The report describes a documen
 coldcase link-source --claim-id CLAIM_ID --source-id SOURCE_ID --relation supports --passage "Relevant source passage."
 coldcase review-claim --claim-id CLAIM_ID --status accepted --rationale "Checked the cited passage."
 coldcase show-case --case-id CASE_ID
+coldcase export-case --case-id CASE_ID --output case-dossier.json
 ```
 
 Claims start unreviewed. A review requires at least one linked source and is
@@ -45,6 +46,18 @@ coldcase review-link --candidate-id CANDIDATE_ID --status rejected --rationale "
 Suggestions are based only on shared source citations or lexical overlap. Their
 basis and algorithm version are stored for review. A candidate-link decision
 does not change either claim's review status.
+
+`export-case` writes a deterministic JSON dossier with format `cold-case-dossier`
+and `format_version: 1`. It includes the case, claims and linked source
+provenance, related review history, and candidate links involving those claims
+with both claims' details, evidence basis, algorithm version, review status,
+and rationale. Array ordering is stable and the export contains no generated
+timestamp. The command opens the database read-only and writes the file
+atomically. Existing output files are preserved unless `--force` is explicit:
+
+```console
+coldcase export-case --case-id CASE_ID --output case-dossier.json --force
+```
 
 Feed monitoring is opt-in and only checks RSS/Atom feeds explicitly configured
 by the local user:
