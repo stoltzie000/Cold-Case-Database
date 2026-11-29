@@ -36,6 +36,13 @@ class StoreTests(unittest.TestCase):
         self.store.review_claim(claim_id, "accepted", "Checked against source")
         return claim_id
 
+    def export_case_file(self, case_id, output):
+        with patch("sys.stdout", io.StringIO()):
+            main([
+                "export-case", "--db", str(self.store.path),
+                "--case-id", case_id, "--output", str(output),
+            ])
+
     def test_database_bound_to_another_application_is_refused(self):
         foreign_path = Path(self.temp.name) / "foreign.sqlite3"
         db = sqlite3.connect(foreign_path)
@@ -185,7 +192,7 @@ class StoreTests(unittest.TestCase):
 
         dossier = read_case_dossier(self.store.path, case_id)
         self.assertEqual(dossier["format"], "cold-case-dossier")
-        self.assertEqual(dossier["format_version"], 1)
+        self.assertEqual(dossier["format_version"], 2)
         self.assertEqual(dossier["case"]["title"], "Case A")
         self.assertEqual(dossier["case"]["jurisdiction"], "County, State")
         self.assertEqual(dossier["claims"][0]["claim_id"], claim_id)
@@ -416,6 +423,274 @@ class StoreTests(unittest.TestCase):
             report["checks"]["candidate_basis_hashes"]["status"], "fail"
         )
         self.assertNotEqual(first, second)
+
+    def test_import_export_preview_apply_and_reimport_are_idempotent(self):
+        source_id = self.store.add_source(
+            "Round-trip source",
+            "https://records.example.test/round-trip",
+            publication_date="2001-02-03",
+            event_date="1998-04-12",
+            access_date="2026-11-29",
+        )
+        case_id = self.store.add_case(
+            "Round-trip case", "Preserved case", "County, State", "1998-04-12"
+        )
+        claim_id = self.store.add_claim(
+            case_id, "A source-backed event", "reported_fact"
+        )
+        self.store.link_source(claim_id, source_id, "supports", "Source passage")
+        self.store.review_claim(claim_id, "accepted", "Checked the source")
+        dossier_path = Path(self.temp.name) / "round-trip.json"
+        self.export_case_file(case_id, dossier_path)
+
+        target = Store(Path(self.temp.name) / "target.sqlite3")
+        target.initialize()
+        before = target.path.read_bytes()
+        output = io.StringIO()
+        with patch("sys.stdout", output):
+            main([
+                "import-case", "--db", str(target.path), "--input",
+                str(dossier_path),
+            ])
+        preview = json.loads(output.getvalue())
+        self.assertEqual(preview["mode"], "preview")
+        self.assertEqual(preview["status"], "preview")
+        self.assertGreater(preview["counts"]["records_to_add"]["total"], 0)
+        self.assertEqual(target.path.read_bytes(), before)
+
+        output = io.StringIO()
+        with patch("sys.stdout", output):
+            main([
+                "import-case", "--db", str(target.path), "--input",
+                str(dossier_path), "--apply",
+            ])
+        applied = json.loads(output.getvalue())
+        self.assertEqual(applied["status"], "applied")
+        imported = target.show_case(case_id)
+        self.assertEqual(imported["claims"][0]["id"], claim_id)
+        self.assertEqual(
+            imported["claims"][0]["sources"][0]["access_date"], "2026-11-29"
+        )
+        dossier = json.loads(dossier_path.read_text(encoding="utf-8"))
+        self.assertEqual(
+            imported["claims"][0]["sources"][0]["created_at"],
+            dossier["claims"][0]["sources"][0]["created_at"],
+        )
+        database = sqlite3.connect(target.path)
+        try:
+            imported_event_ids = {
+                row[0] for row in database.execute("SELECT id FROM review_events")
+            }
+        finally:
+            database.close()
+        self.assertEqual(
+            imported_event_ids,
+            {event["id"] for event in dossier["review_history"]},
+        )
+
+        output = io.StringIO()
+        with patch("sys.stdout", output):
+            main([
+                "import-case", "--db", str(target.path), "--input",
+                str(dossier_path), "--apply",
+            ])
+        repeated = json.loads(output.getvalue())
+        self.assertEqual(repeated["status"], "applied")
+        self.assertEqual(repeated["counts"]["records_to_add"]["total"], 0)
+        self.assertGreater(
+            repeated["counts"]["records_already_present_identical"]["total"], 0
+        )
+
+    def test_import_skips_candidate_with_missing_counterpart_claim(self):
+        source_id = self.store.add_source(
+            "Shared archive", "https://records.example.test/shared"
+        )
+        case_a = self.store.add_case("Import Case A")
+        claim_a = self.store.add_claim(
+            case_a, "Witness reports a vehicle near the riverside market",
+            "reported_fact",
+        )
+        self.store.link_source(claim_a, source_id, "supports", "Passage A")
+        self.store.review_claim(claim_a, "accepted", "Checked")
+        claim_b = self.make_reviewed_claim(
+            "Import Case B",
+            "Witness reports a vehicle near the riverside station",
+            source_id,
+        )
+        self.store.save_candidate_links(
+            analysis.suggest_links(self.store.inference_corpus()),
+            analysis.ALGORITHM_VERSION,
+        )
+        dossier_path = Path(self.temp.name) / "case-a.json"
+        self.export_case_file(case_a, dossier_path)
+        target = Store(Path(self.temp.name) / "target.sqlite3")
+        target.initialize()
+
+        output = io.StringIO()
+        with patch("sys.stdout", output):
+            main([
+                "import-case", "--db", str(target.path), "--input",
+                str(dossier_path), "--apply",
+            ])
+        report = json.loads(output.getvalue())
+        self.assertEqual(
+            report["counts"][
+                "candidate_links_skipped_missing_or_mismatched_counterparts"
+            ],
+            1,
+        )
+        db = sqlite3.connect(target.path)
+        try:
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM candidate_links").fetchone()[0], 0
+            )
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM claims WHERE id=?", (claim_b,))
+                .fetchone()[0],
+                0,
+            )
+        finally:
+            db.close()
+
+    def test_import_candidate_when_counterpart_is_already_present(self):
+        source_id = self.store.add_source(
+            "Shared archive", "https://records.example.test/shared"
+        )
+        case_a = self.store.add_case("Import Case A")
+        claim_a = self.store.add_claim(
+            case_a, "Witness reports a vehicle near the riverside market",
+            "reported_fact",
+        )
+        self.store.link_source(claim_a, source_id, "supports", "Passage A")
+        self.store.review_claim(claim_a, "accepted", "Checked A")
+        case_b = self.store.add_case("Import Case B")
+        claim_b = self.store.add_claim(
+            case_b, "Witness reports a vehicle near the riverside station",
+            "reported_fact",
+        )
+        self.store.link_source(claim_b, source_id, "contextualizes", "Passage B")
+        self.store.review_claim(claim_b, "contested", "Needs corroboration")
+        candidate = self.store.save_candidate_links(
+            analysis.suggest_links(self.store.inference_corpus()),
+            analysis.ALGORITHM_VERSION,
+        )[0]
+        self.store.review_candidate_link(
+            candidate["id"], "accepted", "Retained for further research"
+        )
+        target = Store(Path(self.temp.name) / "target.sqlite3")
+        target.initialize()
+
+        dossier_b = Path(self.temp.name) / "case-b.json"
+        self.export_case_file(case_b, dossier_b)
+        with patch("sys.stdout", io.StringIO()):
+            main([
+                "import-case", "--db", str(target.path), "--input", str(dossier_b),
+                "--apply",
+            ])
+        dossier_a = Path(self.temp.name) / "case-a.json"
+        self.export_case_file(case_a, dossier_a)
+        output = io.StringIO()
+        with patch("sys.stdout", output):
+            main([
+                "import-case", "--db", str(target.path), "--input", str(dossier_a),
+                "--apply",
+            ])
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["counts"]["candidate_links_to_add"], 1)
+        imported = target.list_candidate_links(status="accepted")
+        self.assertEqual(len(imported), 1)
+        self.assertEqual(imported[0]["id"], candidate["id"])
+
+    def test_import_conflicting_id_aborts_without_partial_writes(self):
+        source_id = self.store.add_source(
+            "Conflict source", "https://records.example.test/conflict"
+        )
+        case_id = self.store.add_case("Original case")
+        claim_id = self.store.add_claim(case_id, "Original claim", "lead")
+        self.store.link_source(claim_id, source_id, "supports", "Passage")
+        dossier_path = Path(self.temp.name) / "conflict.json"
+        self.export_case_file(case_id, dossier_path)
+        target = Store(Path(self.temp.name) / "target.sqlite3")
+        target.initialize()
+        database = sqlite3.connect(target.path)
+        try:
+            database.execute(
+                """INSERT INTO cases(id,title,description,jurisdiction,event_date,created_at)
+                   VALUES(?,?,?,?,?,?)""",
+                (case_id, "Different case", "", "", None, "2026-01-01T00:00:00+00:00"),
+            )
+            database.commit()
+        finally:
+            database.close()
+        before = target.path.read_bytes()
+
+        output = io.StringIO()
+        with patch("sys.stdout", output), self.assertRaises(SystemExit) as result:
+            main([
+                "import-case", "--db", str(target.path), "--input",
+                str(dossier_path), "--apply",
+            ])
+        report = json.loads(output.getvalue())
+        self.assertEqual(result.exception.code, 2)
+        self.assertEqual(report["status"], "conflict")
+        self.assertEqual(report["counts"]["conflicts"], 1)
+        self.assertEqual(target.path.read_bytes(), before)
+        db = sqlite3.connect(target.path)
+        try:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sources").fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM claims").fetchone()[0], 0)
+        finally:
+            db.close()
+
+    def test_import_rejects_malformed_unsupported_and_bad_basis_dossiers(self):
+        valid_case = self.store.add_case("Validation case")
+        basic_dossier = read_case_dossier(self.store.path, valid_case)
+        malformed = Path(self.temp.name) / "malformed.json"
+        unsupported = Path(self.temp.name) / "unsupported.json"
+        invalid_basis = Path(self.temp.name) / "invalid-basis.json"
+        malformed.write_text('{"format":', encoding="utf-8")
+        unsupported_data = dict(basic_dossier)
+        unsupported_data["format_version"] = 999
+        unsupported.write_text(json.dumps(unsupported_data), encoding="utf-8")
+
+        source_id = self.store.add_source(
+            "Hash source", "https://records.example.test/hash"
+        )
+        case_b = self.store.add_case("Hash counterpart")
+        claim_a = self.store.add_claim(
+            valid_case, "Witness reports a vehicle near the riverside market",
+            "reported_fact",
+        )
+        self.store.link_source(claim_a, source_id, "supports", "A passage")
+        self.store.review_claim(claim_a, "accepted", "Checked")
+        claim_b = self.store.add_claim(
+            case_b, "Witness reports a vehicle near the riverside station",
+            "reported_fact",
+        )
+        self.store.link_source(claim_b, source_id, "supports", "B passage")
+        self.store.review_claim(claim_b, "accepted", "Checked")
+        self.store.save_candidate_links(
+            analysis.suggest_links(self.store.inference_corpus()),
+            analysis.ALGORITHM_VERSION,
+        )
+        complete = read_case_dossier(self.store.path, valid_case)
+        complete["candidate_links"][0]["basis_sha256"] = "0" * 64
+        invalid_basis.write_text(json.dumps(complete), encoding="utf-8")
+
+        for path, message in (
+            (malformed, "invalid dossier JSON"),
+            (unsupported, "unsupported dossier format_version"),
+            (invalid_basis, "basis_sha256 does not match"),
+        ):
+            stderr = io.StringIO()
+            with self.subTest(path=path.name), patch("sys.stderr", stderr), \
+                    self.assertRaises(SystemExit) as result:
+                main([
+                    "import-case", "--db", str(self.store.path),
+                    "--input", str(path),
+                ])
+            self.assertEqual(result.exception.code, 2)
+            self.assertIn(message, stderr.getvalue())
 
 
 class FeedTests(unittest.TestCase):

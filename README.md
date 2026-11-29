@@ -28,6 +28,8 @@ coldcase link-source --claim-id CLAIM_ID --source-id SOURCE_ID --relation suppor
 coldcase review-claim --claim-id CLAIM_ID --status accepted --rationale "Checked the cited passage."
 coldcase show-case --case-id CASE_ID
 coldcase export-case --case-id CASE_ID --output case-dossier.json
+coldcase import-case --input case-dossier.json
+coldcase import-case --input case-dossier.json --apply
 ```
 
 Create a consistent SQLite backup and run a read-only integrity/provenance
@@ -65,16 +67,28 @@ basis and algorithm version are stored for review. A candidate-link decision
 does not change either claim's review status.
 
 `export-case` writes a deterministic JSON dossier with format `cold-case-dossier`
-and `format_version: 1`. It includes the case, claims and linked source
+and `format_version: 2`. It includes the case, claims and linked source
 provenance, related review history, and candidate links involving those claims
 with both claims' details, evidence basis, algorithm version, review status,
-and rationale. Array ordering is stable and the export contains no generated
-timestamp. The command opens the database read-only and writes the file
-atomically. Existing output files are preserved unless `--force` is explicit:
+evidence-basis hash, and rationale. Array ordering is stable and the export
+contains no generated timestamp. The command opens the database read-only and
+writes the file atomically. Existing output files are preserved unless `--force`
+is explicit:
 
 ```console
 coldcase export-case --case-id CASE_ID --output case-dossier.json --force
 ```
+
+`import-case` accepts format version 2 dossiers. It validates the complete JSON
+structure and provenance before comparing anything with the local database.
+Input is capped at 10 MiB. By default it is preview-only: the JSON report counts
+new and identical records, skipped candidate links whose counterpart claims
+are absent or differ locally, and ID conflicts. Preview does not modify the
+database. Add `--apply` to import in one SQLite transaction; conflicts abort
+the whole import. Existing IDs must have identical content for repeat imports
+to be idempotent. Candidate counterpart claims are never created implicitly.
+Applying an import preserves dossier IDs, timestamps, provenance, and included
+review history.
 
 Feed monitoring is opt-in and only checks RSS/Atom feeds explicitly configured
 by the local user:

@@ -10,7 +10,7 @@ from pathlib import Path
 
 
 DOSSIER_FORMAT = "cold-case-dossier"
-DOSSIER_FORMAT_VERSION = 1
+DOSSIER_FORMAT_VERSION = 2
 
 
 def _claim_details(db: sqlite3.Connection, claim_id: str) -> dict:
@@ -28,7 +28,7 @@ def _claim_details(db: sqlite3.Connection, claim_id: str) -> dict:
         dict(source) for source in db.execute(
             """SELECT s.id AS source_id,s.title,s.publisher,s.url,s.publication_date,
                       s.event_date,s.access_date,s.archive_url,s.sha256,s.notes,
-                      cs.relation,cs.passage
+                      s.created_at,cs.relation,cs.passage
                FROM claim_sources cs JOIN sources s ON s.id=cs.source_id
                WHERE cs.claim_id=?
                ORDER BY s.id,cs.relation""",
@@ -84,7 +84,6 @@ def read_case_dossier(database_path: str | Path, case_id: str) -> dict:
                 candidate["evidence_basis"] = json.loads(
                     candidate.pop("basis_json")
                 )
-                candidate.pop("basis_sha256")
                 candidate["claim_a"] = _claim_details(db, candidate["claim_a_id"])
                 candidate["claim_b"] = _claim_details(db, candidate["claim_b_id"])
                 candidates.append(candidate)
@@ -109,7 +108,7 @@ def read_case_dossier(database_path: str | Path, case_id: str) -> dict:
             )
             review_history = [
                 dict(event) for event in db.execute(
-                    f"""SELECT object_type,object_id,action,rationale,actor,created_at
+                    f"""SELECT id,object_type,object_id,action,rationale,actor,created_at
                         FROM review_events WHERE {event_clauses}
                         ORDER BY created_at,id""",
                     event_params,

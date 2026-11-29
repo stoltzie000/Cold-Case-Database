@@ -10,6 +10,7 @@ from pathlib import Path
 
 from coldcase.analysis import ALGORITHM_VERSION, suggest_links
 from coldcase.export import read_case_dossier, write_dossier
+from coldcase.import_case import import_dossier
 from coldcase.maintenance import audit_database, backup_database
 from coldcase.monitor import FeedMonitor
 from coldcase.store import Store
@@ -86,6 +87,15 @@ def parser() -> argparse.ArgumentParser:
     export.add_argument("--output", required=True)
     export.add_argument(
         "--force", action="store_true", help="replace an existing output file"
+    )
+
+    import_command = commands.add_parser(
+        "import-case", help="preview or transactionally import a case dossier"
+    )
+    database_arg(import_command)
+    import_command.add_argument("--input", required=True)
+    import_command.add_argument(
+        "--apply", action="store_true", help="apply the import (default is preview only)"
     )
 
     review_claim = commands.add_parser("review-claim", help="review a source-linked claim")
@@ -181,6 +191,12 @@ def main(argv: list[str] | None = None) -> None:
             dossier = read_case_dossier(store.path, args.case_id)
             write_dossier(output_path, dossier, args.force)
             result = {"exported": args.case_id, "output": str(output_path)}
+        elif args.command == "import-case":
+            result = import_dossier(store.path, args.input, args.apply)
+            print(json.dumps(result, indent=2, ensure_ascii=False, sort_keys=True))
+            if args.apply and result["status"] == "conflict":
+                raise SystemExit(2)
+            return
         elif args.command == "review-claim":
             store.review_claim(args.claim_id, args.status, args.rationale)
             result = {"reviewed": args.claim_id, "status": args.status}
