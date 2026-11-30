@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cold-case-database"
+version = "0.1.0"
+description = "Local-first, source-grounded Cold Case research tools"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+coldcase = "coldcase.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

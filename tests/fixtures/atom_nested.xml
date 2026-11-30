@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Public Records Feed</title>
+  <entry>
+    <id>tag:records.example.test,2026:item-two</id>
+    <title>Nested content notice</title>
+    <link rel="alternate" href="https://records.example.test/item/two" />
+    <updated>2026-11-28T11:00:00Z</updated>
+    <content type="xhtml">
+      <div xmlns="http://www.w3.org/1999/xhtml">
+        <p>Nested public <strong>record</strong> content.</p>
+        <p>Amber archive keyword is present.</p>
+      </div>
+    </content>
+  </entry>
+</feed>
