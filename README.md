@@ -96,13 +96,19 @@ by the local user:
 ```console
 coldcase add-feed --name "Public archive updates" --url https://example.org/feed.xml --keywords "case phrase" "archive term"
 coldcase monitor
+coldcase schedule-monitor --interval-hours 12
+coldcase monitor --loop
 coldcase monitor --loop --interval-hours 24
 coldcase hits --status pending
 coldcase review-hit --hit-id HIT_ID --status dismissed --rationale "Not relevant to this case."
 ```
 
-Use `--loop` to check feeds immediately and repeat on a local schedule.
-`--interval-hours` accepts values from 1 through 168 (inclusive).
+Use `schedule-monitor` to save a local interval in the database; it accepts
+values from 1 through 168 (inclusive). `monitor --loop` checks feeds
+immediately, then uses that saved interval (24 hours by default). An explicit
+`--interval-hours` on `monitor --loop` overrides the saved value for that run
+without changing it. Keep the loop process running for scheduled checks; no
+hosted scheduler or service is used.
 
 The monitor permits only HTTPS on the standard port, rejects destinations that
 resolve to non-public IP addresses, revalidates every redirect, limits response

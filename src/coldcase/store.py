@@ -19,6 +19,7 @@ CLAIM_TYPES = {
 }
 SOURCE_RELATIONS = {"supports", "contradicts", "contextualizes"}
 DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+MONITOR_INTERVAL_KEY = "monitor_interval_hours"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS app_metadata (
     key TEXT PRIMARY KEY, value TEXT NOT NULL
@@ -516,6 +517,25 @@ class Store:
                 item["keywords"] = json.loads(item.pop("keywords_json"))
                 result.append(item)
             return result
+
+    def set_monitor_interval(self, interval_hours: float) -> None:
+        if not 1 <= interval_hours <= 168:
+            raise ValueError("interval_hours must be between 1 and 168")
+        self.initialize()
+        with self.connect() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO app_metadata(key,value) VALUES(?,?)",
+                (MONITOR_INTERVAL_KEY, str(interval_hours)),
+            )
+
+    def get_monitor_interval(self) -> float:
+        self.initialize()
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT value FROM app_metadata WHERE key=?",
+                (MONITOR_INTERVAL_KEY,),
+            ).fetchone()
+            return float(row["value"]) if row else 24.0
 
     def save_feed_entry(self, feed_id: str, entry: dict, matched_terms: list[str]) -> str | None:
         self.initialize()

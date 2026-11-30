@@ -741,6 +741,25 @@ class FeedTests(unittest.TestCase):
                 run_once.assert_not_called()
                 sleep.assert_not_called()
 
+    def test_monitor_interval_persists_and_is_used_by_loop_default(self):
+        output = io.StringIO()
+        with patch("sys.stdout", output):
+            main([
+                "schedule-monitor", "--db", str(self.store.path),
+                "--interval-hours", "12",
+            ])
+        self.assertEqual(self.store.get_monitor_interval(), 12.0)
+
+        watcher = FeedMonitor(self.store)
+        with patch("coldcase.cli.FeedMonitor", return_value=watcher), \
+                patch.object(watcher, "run_forever", return_value=iter([])) as run_forever, \
+                patch("sys.stdout", io.StringIO()):
+            main(["monitor", "--db", str(self.store.path), "--loop"])
+        run_forever.assert_called_once_with(12.0)
+
+    def test_monitor_interval_defaults_to_one_day(self):
+        self.assertEqual(self.store.get_monitor_interval(), 24.0)
+
     def test_duplicate_snapshot_is_suppressed_and_changed_entry_is_saved(self):
         with patch(
             "coldcase.monitor.fetch_feed",

@@ -135,7 +135,13 @@ def parser() -> argparse.ArgumentParser:
     monitor = commands.add_parser("monitor", help="check configured feeds")
     database_arg(monitor)
     monitor.add_argument("--loop", action="store_true")
-    monitor.add_argument("--interval-hours", type=float, default=24)
+    monitor.add_argument("--interval-hours", type=float)
+
+    schedule_monitor = commands.add_parser(
+        "schedule-monitor", help="save the local feed-monitor interval"
+    )
+    database_arg(schedule_monitor)
+    schedule_monitor.add_argument("--interval-hours", type=float, required=True)
 
     hits = commands.add_parser("hits", help="list reviewable feed entries")
     database_arg(hits)
@@ -218,10 +224,18 @@ def main(argv: list[str] | None = None) -> None:
             result = {"feed_id": store.add_feed(args.name, args.url, args.keywords)}
         elif args.command == "feeds":
             result = store.list_feeds()
+        elif args.command == "schedule-monitor":
+            store.set_monitor_interval(args.interval_hours)
+            result = {"interval_hours": args.interval_hours, "saved": True}
         elif args.command == "monitor":
             watcher = FeedMonitor(store)
             if args.loop:
-                for result in watcher.run_forever(args.interval_hours):
+                interval_hours = (
+                    args.interval_hours
+                    if args.interval_hours is not None
+                    else store.get_monitor_interval()
+                )
+                for result in watcher.run_forever(interval_hours):
                     print(json.dumps(result, indent=2, ensure_ascii=False), flush=True)
                 return
             result = watcher.run_once()
