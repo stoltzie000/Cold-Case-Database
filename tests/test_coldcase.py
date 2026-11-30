@@ -705,6 +705,42 @@ class FeedTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_run_forever_runs_immediately_then_sleeps_before_next_run(self):
+        watcher = FeedMonitor(self.store)
+        events = []
+        run_count = 0
+
+        def run_once():
+            nonlocal run_count
+            run_count += 1
+            events.append(("run", run_count))
+            return {"run": run_count}
+
+        with patch.object(watcher, "run_once", side_effect=run_once), patch(
+            "coldcase.monitor.time.sleep",
+            side_effect=lambda seconds: events.append(("sleep", seconds)),
+        ) as sleep:
+            runs = watcher.run_forever(1.5)
+            self.assertEqual(next(runs), {"run": 1})
+            self.assertEqual(events, [("run", 1)])
+            sleep.assert_not_called()
+
+            self.assertEqual(next(runs), {"run": 2})
+            self.assertEqual(events, [("run", 1), ("sleep", 5400), ("run", 2)])
+            runs.close()
+
+    def test_run_forever_rejects_intervals_outside_bounds(self):
+        watcher = FeedMonitor(self.store)
+        for interval in (0, 169):
+            with self.subTest(interval=interval), patch.object(
+                watcher, "run_once"
+            ) as run_once, patch("coldcase.monitor.time.sleep") as sleep:
+                runs = watcher.run_forever(interval)
+                with self.assertRaisesRegex(ValueError, "between 1 and 168"):
+                    next(runs)
+                run_once.assert_not_called()
+                sleep.assert_not_called()
+
     def test_duplicate_snapshot_is_suppressed_and_changed_entry_is_saved(self):
         with patch(
             "coldcase.monitor.fetch_feed",
