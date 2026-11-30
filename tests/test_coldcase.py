@@ -732,6 +732,22 @@ class FeedTests(unittest.TestCase):
         self.assertIn("Amber archive keyword is present.", entry["summary"])
         self.assertEqual(entry["guid"], "tag:records.example.test,2026:item-two")
 
+    def test_atom_fixture_runs_through_fetch_and_monitor_without_network(self):
+        with patch(
+            "coldcase.monitor.request_feed_url",
+            return_value=(200, None, fixture("atom_nested.xml")),
+        ) as request:
+            result = FeedMonitor(self.store).run_once()
+
+        request.assert_called_once_with("https://records.example.test/feed.xml")
+        self.assertEqual(result["feeds"][0]["status"], "success")
+        self.assertEqual(result["feeds"][0]["items_seen"], 1)
+        self.assertEqual(result["feeds"][0]["new_hits"], 1)
+        entries = self.store.list_feed_entries()
+        self.assertEqual(len(entries), 1)
+        self.assertEqual(entries[0]["title"], "Nested content notice")
+        self.assertIn("Amber archive keyword is present.", entries[0]["summary"])
+
     def test_utf16_feed_with_internal_entity_declaration_is_rejected(self):
         feed = (
             '<?xml version="1.0" encoding="UTF-16"?>'
